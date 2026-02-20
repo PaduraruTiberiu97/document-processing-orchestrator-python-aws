@@ -21,15 +21,22 @@ bucket_name = os.environ["BUCKET_NAME"]
 upload_url_ttl_seconds = int(os.environ.get("UPLOAD_URL_TTL_SECONDS", "900"))
 
 
+# Returns the current UTC timestamp as ISO-8601 for persisted job metadata.
+# Keeping timestamps UTC and sortable helps lifecycle tracking and debugging.
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# Normalizes user-provided filenames before using them in S3 object keys.
+# This keeps keys predictable and strips unsupported or risky characters.
 def _sanitize_filename(filename: str) -> str:
     sanitized = re.sub(r"[^A-Za-z0-9._-]", "_", filename.strip())
     return (sanitized[:120] or "invoice.pdf")
 
 
+# Handles API Gateway POST /jobs requests for the ingestion entrypoint.
+# It validates request input, creates an initial DynamoDB job record, and
+# returns a presigned S3 PUT URL so clients can upload directly to S3.
 def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     raw_body = event.get("body") or "{}"
 

@@ -12,6 +12,8 @@ dynamodb = boto3.resource("dynamodb")
 jobs_table = dynamodb.Table(os.environ["TABLE_NAME"])
 
 
+# Handles API Gateway GET /jobs/{jobId} requests.
+# Looks up the job metadata row in DynamoDB and returns the current status snapshot.
 def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     path_params = event.get("pathParameters") or {}
     job_id = path_params.get("jobId")

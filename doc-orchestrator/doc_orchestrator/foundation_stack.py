@@ -18,6 +18,9 @@ from constructs import Construct
 
 
 class FoundationStack(Stack):
+    # Builds all baseline infrastructure for a single deployment stage.
+    # This constructor runs during `cdk synth/deploy` and wires storage,
+    # messaging, API, compute, IAM permissions, and stack outputs.
     def __init__(self, scope: Construct, construct_id: str, stage: str, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
 

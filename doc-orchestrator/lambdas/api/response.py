@@ -12,6 +12,8 @@ DEFAULT_HEADERS = {
 }
 
 
+# Builds a standard API Gateway proxy response using shared JSON/CORS headers.
+# All API handlers call this to keep response shape consistent across endpoints.
 def json_response(status_code: int, body: dict[str, Any]) -> dict[str, Any]:
     return {
         "statusCode": status_code,

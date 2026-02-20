@@ -4,6 +4,8 @@ from aws_cdk.assertions import Match, Template
 from doc_orchestrator.foundation_stack import FoundationStack
 
 
+# Validates that the synthesized CDK template contains the expected
+# Step 1/2 infrastructure resources, Lambda configs, and API routes.
 def test_foundation_resources_created() -> None:
     app = cdk.App()
     stack = FoundationStack(app, "TestFoundationStack", stage="dev")
