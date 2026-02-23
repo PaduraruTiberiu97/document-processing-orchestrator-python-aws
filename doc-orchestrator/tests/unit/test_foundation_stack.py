@@ -5,7 +5,7 @@ from doc_orchestrator.foundation_stack import FoundationStack
 
 
 # Validates that the synthesized CDK template contains the expected
-# Step 1/2 infrastructure resources, Lambda configs, and API routes.
+# Step 1/2/3 infrastructure resources, Lambda configs, and API routes.
 def test_foundation_resources_created() -> None:
     app = cdk.App()
     stack = FoundationStack(app, "TestFoundationStack", stage="dev")
@@ -14,13 +14,18 @@ def test_foundation_resources_created() -> None:
     template.resource_count_is("AWS::S3::Bucket", 1)
     template.resource_count_is("AWS::DynamoDB::Table", 1)
     template.resource_count_is("AWS::SQS::Queue", 2)
-    template.resource_count_is("AWS::KMS::Key", 1)
+    template.resource_count_is("AWS::KMS::Key", 2)
     template.resource_count_is("AWS::ApiGatewayV2::Api", 1)
+    template.resource_count_is("AWS::StepFunctions::StateMachine", 1)
+    template.has_resource_properties("AWS::Lambda::Function", {"Handler": "workflow.set_processing.handler"})
+    template.has_resource_properties("AWS::Lambda::Function", {"Handler": "workflow.extract_mock.handler"})
+    template.has_resource_properties("AWS::Lambda::Function", {"Handler": "workflow.set_completed.handler"})
+    template.has_resource_properties("AWS::Lambda::Function", {"Handler": "workflow.set_failed.handler"})
 
     template.has_resource_properties(
         "AWS::Lambda::Function",
         {
-            "Handler": "create_job.handler",
+            "Handler": "api.create_job.handler",
             "Runtime": "python3.12",
             "Environment": {
                 "Variables": {
@@ -35,7 +40,20 @@ def test_foundation_resources_created() -> None:
     template.has_resource_properties(
         "AWS::Lambda::Function",
         {
-            "Handler": "get_job_status.handler",
+            "Handler": "api.get_job_status.handler",
+            "Runtime": "python3.12",
+            "Environment": {
+                "Variables": {
+                    "TABLE_NAME": Match.any_value(),
+                }
+            },
+        },
+    )
+
+    template.has_resource_properties(
+        "AWS::Lambda::Function",
+        {
+            "Handler": "workers.upload_event_worker.handler",
             "Runtime": "python3.12",
             "Environment": {
                 "Variables": {

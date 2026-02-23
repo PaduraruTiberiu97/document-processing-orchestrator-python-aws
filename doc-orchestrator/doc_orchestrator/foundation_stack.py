@@ -11,8 +11,12 @@ from aws_cdk import (
     aws_dynamodb as dynamodb,
     aws_kms as kms,
     aws_lambda as _lambda,
+    aws_lambda_event_sources as lambda_event_sources,
     aws_s3 as s3,
+    aws_s3_notifications as s3_notifications,
     aws_sqs as sqs,
+    aws_stepfunctions as sfn,
+    aws_stepfunctions_tasks as sfn_tasks,
 )
 from constructs import Construct
 
@@ -31,6 +35,16 @@ class FoundationStack(Stack):
             self,
             "DataKey",
             alias=f"alias/doc-orchestrator-{stage}",
+            enable_key_rotation=True,
+            removal_policy=data_removal_policy,
+        )
+
+        # Separate key avoids circular dependencies between S3 bucket encryption
+        # and S3 -> SQS notification encryption permissions.
+        queue_key = kms.Key(
+            self,
+            "QueueKey",
+            alias=f"alias/doc-orchestrator-queue-{stage}",
             enable_key_rotation=True,
             removal_policy=data_removal_policy,
         )
@@ -81,7 +95,7 @@ class FoundationStack(Stack):
             "InvoiceProcessingDlq",
             queue_name=f"doc-orchestrator-invoice-processing-dlq-{stage}",
             encryption=sqs.QueueEncryption.KMS,
-            encryption_master_key=data_key,
+            encryption_master_key=queue_key,
             retention_period=Duration.days(14),
         )
 
@@ -90,7 +104,7 @@ class FoundationStack(Stack):
             "InvoiceProcessingQueue",
             queue_name=f"doc-orchestrator-invoice-processing-{stage}",
             encryption=sqs.QueueEncryption.KMS,
-            encryption_master_key=data_key,
+            encryption_master_key=queue_key,
             visibility_timeout=Duration.minutes(5),
             retention_period=Duration.days(4),
             dead_letter_queue=sqs.DeadLetterQueue(
@@ -99,7 +113,7 @@ class FoundationStack(Stack):
             ),
         )
 
-        lambda_asset_path = Path(__file__).resolve().parent.parent / "lambdas" / "api"
+        lambda_asset_path = Path(__file__).resolve().parent.parent / "lambdas"
 
         create_job_function = _lambda.Function(
             self,
@@ -107,7 +121,7 @@ class FoundationStack(Stack):
             function_name=f"doc-orchestrator-create-job-{stage}",
             runtime=_lambda.Runtime.PYTHON_3_12,
             code=_lambda.Code.from_asset(str(lambda_asset_path)),
-            handler="create_job.handler",
+            handler="api.create_job.handler",
             timeout=Duration.seconds(30),
             environment={
                 "TABLE_NAME": jobs_table.table_name,
@@ -122,16 +136,129 @@ class FoundationStack(Stack):
             function_name=f"doc-orchestrator-get-job-status-{stage}",
             runtime=_lambda.Runtime.PYTHON_3_12,
             code=_lambda.Code.from_asset(str(lambda_asset_path)),
-            handler="get_job_status.handler",
+            handler="api.get_job_status.handler",
             timeout=Duration.seconds(15),
             environment={
                 "TABLE_NAME": jobs_table.table_name,
             },
         )
 
+        upload_event_worker_function = _lambda.Function(
+            self,
+            "UploadEventWorkerFunction",
+            function_name=f"doc-orchestrator-upload-event-worker-{stage}",
+            runtime=_lambda.Runtime.PYTHON_3_12,
+            code=_lambda.Code.from_asset(str(lambda_asset_path)),
+            handler="workers.upload_event_worker.handler",
+            timeout=Duration.seconds(60),
+            environment={
+                "TABLE_NAME": jobs_table.table_name,
+            },
+        )
+
+        set_processing_function = _lambda.Function(
+            self,
+            "SetProcessingFunction",
+            function_name=f"doc-orchestrator-set-processing-{stage}",
+            runtime=_lambda.Runtime.PYTHON_3_12,
+            code=_lambda.Code.from_asset(str(lambda_asset_path)),
+            handler="workflow.set_processing.handler",
+            timeout=Duration.seconds(30),
+            environment={"TABLE_NAME": jobs_table.table_name},
+        )
+
+        extract_mock_function = _lambda.Function(
+            self,
+            "ExtractMockFunction",
+            function_name=f"doc-orchestrator-extract-mock-{stage}",
+            runtime=_lambda.Runtime.PYTHON_3_12,
+            code=_lambda.Code.from_asset(str(lambda_asset_path)),
+            handler="workflow.extract_mock.handler",
+            timeout=Duration.seconds(30),
+        )
+
+        set_completed_function = _lambda.Function(
+            self,
+            "SetCompletedFunction",
+            function_name=f"doc-orchestrator-set-completed-{stage}",
+            runtime=_lambda.Runtime.PYTHON_3_12,
+            code=_lambda.Code.from_asset(str(lambda_asset_path)),
+            handler="workflow.set_completed.handler",
+            timeout=Duration.seconds(30),
+            environment={"TABLE_NAME": jobs_table.table_name},
+        )
+
+        set_failed_function = _lambda.Function(
+            self,
+            "SetFailedFunction",
+            function_name=f"doc-orchestrator-set-failed-{stage}",
+            runtime=_lambda.Runtime.PYTHON_3_12,
+            code=_lambda.Code.from_asset(str(lambda_asset_path)),
+            handler="workflow.set_failed.handler",
+            timeout=Duration.seconds(30),
+            environment={"TABLE_NAME": jobs_table.table_name},
+        )
+
+        set_processing_task = sfn_tasks.LambdaInvoke(
+            self, "SetProcessingTask", lambda_function=set_processing_function, output_path="$.Payload"
+        )
+        extract_mock_task = sfn_tasks.LambdaInvoke(
+            self, "ExtractMockTask", lambda_function=extract_mock_function, output_path="$.Payload"
+        )
+        set_completed_task = sfn_tasks.LambdaInvoke(
+            self, "SetCompletedTask", lambda_function=set_completed_function, output_path="$.Payload"
+        )
+        set_failed_task = sfn_tasks.LambdaInvoke(
+            self, "SetFailedTask", lambda_function=set_failed_function, output_path="$.Payload"
+        )
+
+        extract_mock_task.add_retry(max_attempts=2, interval=Duration.seconds(2), backoff_rate=2.0)
+
+        set_processing_task.add_catch(set_failed_task, result_path="$.error")
+        extract_mock_task.add_catch(set_failed_task, result_path="$.error")
+        set_completed_task.add_catch(set_failed_task, result_path="$.error")
+
+        workflow_definition = (
+            sfn.Chain.start(set_processing_task)
+            .next(extract_mock_task)
+            .next(set_completed_task)
+        )
+
+        invoice_processing_state_machine = sfn.StateMachine(
+            self,
+            "InvoiceProcessingStateMachine",
+            state_machine_name=f"doc-orchestrator-invoice-processing-sm-{stage}",
+            definition_body=sfn.DefinitionBody.from_chainable(workflow_definition),
+            timeout=Duration.minutes(5),
+        )
+
         jobs_table.grant_read_write_data(create_job_function)
         jobs_table.grant_read_data(get_job_status_function)
+        jobs_table.grant_read_write_data(upload_event_worker_function)
+        jobs_table.grant_read_write_data(set_processing_function)
+        jobs_table.grant_read_write_data(set_completed_function)
+        jobs_table.grant_read_write_data(set_failed_function)
         raw_invoices_bucket.grant_put(create_job_function, "uploads/*")
+        invoice_processing_queue.grant_consume_messages(upload_event_worker_function)
+        invoice_processing_state_machine.grant_start_execution(upload_event_worker_function)
+        upload_event_worker_function.add_environment(
+            "STATE_MACHINE_ARN",
+            invoice_processing_state_machine.state_machine_arn,
+        )
+
+        raw_invoices_bucket.add_event_notification(
+            s3.EventType.OBJECT_CREATED,
+            s3_notifications.SqsDestination(invoice_processing_queue),
+            s3.NotificationKeyFilter(prefix="uploads/"),
+        )
+
+        upload_event_worker_function.add_event_source(
+            lambda_event_sources.SqsEventSource(
+                invoice_processing_queue,
+                batch_size=10,
+                report_batch_item_failures=True,
+            )
+        )
 
         ingestion_api = apigwv2.HttpApi(
             self,
@@ -179,3 +306,5 @@ class FoundationStack(Stack):
         CfnOutput(self, "JobsTableName", value=jobs_table.table_name)
         CfnOutput(self, "InvoiceProcessingQueueUrl", value=invoice_processing_queue.queue_url)
         CfnOutput(self, "IngestionApiBaseUrl", value=ingestion_api.api_endpoint)
+        CfnOutput(self, "UploadEventWorkerFunctionName", value=upload_event_worker_function.function_name)
+        CfnOutput(self,"InvoiceProcessingStateMachineArn",value=invoice_processing_state_machine.state_machine_arn,)

@@ -10,7 +10,7 @@ from typing import Any
 import boto3
 from botocore.exceptions import ClientError
 
-from response import json_response
+from .response import json_response
 
 
 dynamodb = boto3.resource("dynamodb")
@@ -23,13 +23,13 @@ upload_url_ttl_seconds = int(os.environ.get("UPLOAD_URL_TTL_SECONDS", "900"))
 
 # Returns the current UTC timestamp as ISO-8601 for persisted job metadata.
 # Keeping timestamps UTC and sortable helps lifecycle tracking and debugging.
-def _utc_now_iso() -> str:
+def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
 # Normalizes user-provided filenames before using them in S3 object keys.
 # This keeps keys predictable and strips unsupported or risky characters.
-def _sanitize_filename(filename: str) -> str:
+def sanitize_filename(filename: str) -> str:
     sanitized = re.sub(r"[^A-Za-z0-9._-]", "_", filename.strip())
     return (sanitized[:120] or "invoice.pdf")
 
@@ -37,7 +37,7 @@ def _sanitize_filename(filename: str) -> str:
 # Handles API Gateway POST /jobs requests for the ingestion entrypoint.
 # It validates request input, creates an initial DynamoDB job record, and
 # returns a presigned S3 PUT URL so clients can upload directly to S3.
-def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
+def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     raw_body = event.get("body") or "{}"
 
     try:
@@ -52,13 +52,13 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             },
         )
 
-    filename = _sanitize_filename(str(payload.get("filename") or "invoice.pdf"))
+    filename = sanitize_filename(str(payload.get("filename") or "invoice.pdf"))
     content_type = str(payload.get("contentType") or "application/pdf")
     if len(content_type) > 120:
         return json_response(400, {"message": "contentType is too long."})
 
     job_id = str(uuid.uuid4())
-    now = _utc_now_iso()
+    now = utc_now_iso()
     source_key = f"uploads/{job_id}/{filename}"
 
     item = {
