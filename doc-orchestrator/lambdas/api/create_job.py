@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import uuid
@@ -10,8 +11,10 @@ from typing import Any
 import boto3
 from botocore.exceptions import ClientError
 
-from .response import json_response
+from response import json_response
 
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 
 dynamodb = boto3.resource("dynamodb")
 s3 = boto3.client("s3")
@@ -31,7 +34,49 @@ def utc_now_iso() -> str:
 # This keeps keys predictable and strips unsupported or risky characters.
 def sanitize_filename(filename: str) -> str:
     sanitized = re.sub(r"[^A-Za-z0-9._-]", "_", filename.strip())
-    return (sanitized[:120] or "invoice.pdf")
+    return sanitized[:120] or "invoice.pdf"
+
+# Builds one immutable timeline event item for DynamoDB.
+def build_event_item(
+    job_id: str,
+    event_type: str,
+    event_at: str,
+    details: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "pk": f"JOB#{job_id}",
+        "sk": f"EVENT#{event_at}#{event_type}",
+        "entityType": "EVENT",
+        "jobId": job_id,
+        "eventType": event_type,
+        "eventAt": event_at,
+        "details": details,
+    }
+
+# Writes CREATED event; failure is logged but does not fail API response.
+def write_job_created_event(
+    job_id: str,
+    event_at: str,
+    source_key: str,
+    content_type: str,
+) -> None:
+    try:
+        jobs_table.put_item(
+            Item=build_event_item(
+                job_id=job_id,
+                event_type="CREATED",
+                event_at=event_at,
+                details={
+                    "status": "PENDING_UPLOAD",
+                    "sourceKey": source_key,
+                    "contentType": content_type,
+                },
+            ),
+            ConditionExpression="attribute_not_exists(pk) AND attribute_not_exists(sk)",
+        )
+    except ClientError:
+        logger.exception("Could not write CREATED event", extra={"jobId": job_id})
+
 
 
 # Handles API Gateway POST /jobs requests for the ingestion entrypoint.
@@ -47,9 +92,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     except (json.JSONDecodeError, ValueError):
         return json_response(
             400,
-            {
-                "message": "Invalid request body. Provide a JSON object with optional filename and contentType.",
-            },
+            {"message": "Invalid request body. Provide JSON object with optional filename/contentType."},
         )
 
     filename = sanitize_filename(str(payload.get("filename") or "invoice.pdf"))
@@ -61,9 +104,10 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     now = utc_now_iso()
     source_key = f"uploads/{job_id}/{filename}"
 
-    item = {
+    job_item = {
         "pk": f"JOB#{job_id}",
         "sk": "METADATA",
+        "entityType": "JOB",
         "jobId": job_id,
         "status": "PENDING_UPLOAD",
         "createdAt": now,
@@ -77,8 +121,8 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     try:
         jobs_table.put_item(
-            Item=item,
-            ConditionExpression="attribute_not_exists(pk)",
+            Item=job_item,
+            ConditionExpression="attribute_not_exists(pk) AND attribute_not_exists(sk)",
         )
     except ClientError as exc:
         return json_response(
@@ -89,13 +133,16 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             },
         )
 
+    write_job_created_event(
+        job_id=job_id,
+        event_at=now,
+        source_key=source_key,
+        content_type=content_type,
+    )
+
     upload_url = s3.generate_presigned_url(
         "put_object",
-        Params={
-            "Bucket": bucket_name,
-            "Key": source_key,
-            "ContentType": content_type,
-        },
+        Params={"Bucket": bucket_name, "Key": source_key, "ContentType": content_type},
         ExpiresIn=upload_url_ttl_seconds,
     )
 
@@ -107,9 +154,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             "upload": {
                 "method": "PUT",
                 "url": upload_url,
-                "headers": {
-                    "Content-Type": content_type,
-                },
+                "headers": {"Content-Type": content_type},
                 "bucket": bucket_name,
                 "key": source_key,
                 "expiresInSeconds": upload_url_ttl_seconds,

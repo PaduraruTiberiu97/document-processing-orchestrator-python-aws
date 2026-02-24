@@ -48,4 +48,20 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         ConditionExpression="attribute_exists(pk) AND attribute_exists(sk)",
     )
 
+    jobs_table.put_item(
+        Item={
+            "pk": f"JOB#{job_id}",
+            "sk": f"EVENT#{now}#FAILED",
+            "entityType": "EVENT",
+            "jobId": job_id,
+            "eventType": "FAILED",
+            "eventAt": now,
+            "details": {
+                "error": failure_error,
+                "cause": failure_cause[:300],
+            },
+        },
+        ConditionExpression="attribute_not_exists(pk) AND attribute_not_exists(sk)",
+    )
+
     return {"jobId": job_id, "status": "FAILED", "failedAt": now}

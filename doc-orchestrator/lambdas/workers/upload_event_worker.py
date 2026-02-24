@@ -62,6 +62,13 @@ def mark_uploaded(job_id: str, bucket: str, object_key: str) -> None:
         ConditionExpression="attribute_exists(pk) AND attribute_exists(sk)",
     )
 
+    write_event(
+        job_id=job_id,
+        event_type="UPLOADED",
+        event_at=now,
+        details={"bucket": bucket, "key": object_key},
+    )
+
 # Starts Step Functions for one uploaded job.
 def start_processing_workflow(job_id: str, bucket: str, object_key: str) -> None:
     step_functions.start_execution(
@@ -75,6 +82,21 @@ def start_processing_workflow(job_id: str, bucket: str, object_key: str) -> None
                 "uploadedAt": utc_now_iso(),
             }
         ),
+    )
+
+# Writes immutable timeline event row for one job.
+def write_event(job_id: str, event_type: str, event_at: str, details: dict[str, Any]) -> None:
+    jobs_table.put_item(
+        Item={
+            "pk": f"JOB#{job_id}",
+            "sk": f"EVENT#{event_at}#{event_type}",
+            "entityType": "EVENT",
+            "jobId": job_id,
+            "eventType": event_type,
+            "eventAt": event_at,
+            "details": details,
+        },
+        ConditionExpression="attribute_not_exists(pk) AND attribute_not_exists(sk)",
     )
 
 

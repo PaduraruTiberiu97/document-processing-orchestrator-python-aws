@@ -17,6 +17,7 @@ from aws_cdk import (
     aws_sqs as sqs,
     aws_stepfunctions as sfn,
     aws_stepfunctions_tasks as sfn_tasks,
+    aws_iam as iam,
 )
 from constructs import Construct
 
@@ -113,15 +114,17 @@ class FoundationStack(Stack):
             ),
         )
 
-        lambda_asset_path = Path(__file__).resolve().parent.parent / "lambdas"
+        api_lambda_asset_path = Path(__file__).resolve().parent.parent / "lambdas" / "api"
+        worker_lambda_asset_path = Path(__file__).resolve().parent.parent / "lambdas" / "workers"
+        workflow_lambda_asset_path = Path(__file__).resolve().parent.parent / "lambdas" / "workflow"
 
         create_job_function = _lambda.Function(
             self,
             "CreateJobFunction",
             function_name=f"doc-orchestrator-create-job-{stage}",
             runtime=_lambda.Runtime.PYTHON_3_12,
-            code=_lambda.Code.from_asset(str(lambda_asset_path)),
-            handler="api.create_job.handler",
+            code=_lambda.Code.from_asset(str(api_lambda_asset_path)),
+            handler="create_job.handler",
             timeout=Duration.seconds(30),
             environment={
                 "TABLE_NAME": jobs_table.table_name,
@@ -135,8 +138,8 @@ class FoundationStack(Stack):
             "GetJobStatusFunction",
             function_name=f"doc-orchestrator-get-job-status-{stage}",
             runtime=_lambda.Runtime.PYTHON_3_12,
-            code=_lambda.Code.from_asset(str(lambda_asset_path)),
-            handler="api.get_job_status.handler",
+            code=_lambda.Code.from_asset(str(api_lambda_asset_path)),
+            handler="get_job_status.handler",
             timeout=Duration.seconds(15),
             environment={
                 "TABLE_NAME": jobs_table.table_name,
@@ -148,8 +151,8 @@ class FoundationStack(Stack):
             "UploadEventWorkerFunction",
             function_name=f"doc-orchestrator-upload-event-worker-{stage}",
             runtime=_lambda.Runtime.PYTHON_3_12,
-            code=_lambda.Code.from_asset(str(lambda_asset_path)),
-            handler="workers.upload_event_worker.handler",
+            code=_lambda.Code.from_asset(str(worker_lambda_asset_path)),
+            handler="upload_event_worker.handler",
             timeout=Duration.seconds(60),
             environment={
                 "TABLE_NAME": jobs_table.table_name,
@@ -161,20 +164,21 @@ class FoundationStack(Stack):
             "SetProcessingFunction",
             function_name=f"doc-orchestrator-set-processing-{stage}",
             runtime=_lambda.Runtime.PYTHON_3_12,
-            code=_lambda.Code.from_asset(str(lambda_asset_path)),
-            handler="workflow.set_processing.handler",
+            code=_lambda.Code.from_asset(str(workflow_lambda_asset_path)),
+            handler="set_processing.handler",
             timeout=Duration.seconds(30),
             environment={"TABLE_NAME": jobs_table.table_name},
         )
 
-        extract_mock_function = _lambda.Function(
+        extract_textract_function = _lambda.Function(
             self,
             "ExtractMockFunction",
             function_name=f"doc-orchestrator-extract-mock-{stage}",
             runtime=_lambda.Runtime.PYTHON_3_12,
-            code=_lambda.Code.from_asset(str(lambda_asset_path)),
-            handler="workflow.extract_mock.handler",
-            timeout=Duration.seconds(30),
+            code=_lambda.Code.from_asset(str(workflow_lambda_asset_path)),
+            handler="extract_textract.handler",
+            timeout=Duration.minutes(2),
+            memory_size=1024,
         )
 
         set_completed_function = _lambda.Function(
@@ -182,8 +186,8 @@ class FoundationStack(Stack):
             "SetCompletedFunction",
             function_name=f"doc-orchestrator-set-completed-{stage}",
             runtime=_lambda.Runtime.PYTHON_3_12,
-            code=_lambda.Code.from_asset(str(lambda_asset_path)),
-            handler="workflow.set_completed.handler",
+            code=_lambda.Code.from_asset(str(workflow_lambda_asset_path)),
+            handler="set_completed.handler",
             timeout=Duration.seconds(30),
             environment={"TABLE_NAME": jobs_table.table_name},
         )
@@ -193,8 +197,8 @@ class FoundationStack(Stack):
             "SetFailedFunction",
             function_name=f"doc-orchestrator-set-failed-{stage}",
             runtime=_lambda.Runtime.PYTHON_3_12,
-            code=_lambda.Code.from_asset(str(lambda_asset_path)),
-            handler="workflow.set_failed.handler",
+            code=_lambda.Code.from_asset(str(workflow_lambda_asset_path)),
+            handler="set_failed.handler",
             timeout=Duration.seconds(30),
             environment={"TABLE_NAME": jobs_table.table_name},
         )
@@ -202,8 +206,8 @@ class FoundationStack(Stack):
         set_processing_task = sfn_tasks.LambdaInvoke(
             self, "SetProcessingTask", lambda_function=set_processing_function, output_path="$.Payload"
         )
-        extract_mock_task = sfn_tasks.LambdaInvoke(
-            self, "ExtractMockTask", lambda_function=extract_mock_function, output_path="$.Payload"
+        extract_textract_task = sfn_tasks.LambdaInvoke(
+            self, "ExtractTextractTask", lambda_function=extract_textract_function, output_path="$.Payload"
         )
         set_completed_task = sfn_tasks.LambdaInvoke(
             self, "SetCompletedTask", lambda_function=set_completed_function, output_path="$.Payload"
@@ -212,15 +216,15 @@ class FoundationStack(Stack):
             self, "SetFailedTask", lambda_function=set_failed_function, output_path="$.Payload"
         )
 
-        extract_mock_task.add_retry(max_attempts=2, interval=Duration.seconds(2), backoff_rate=2.0)
+        extract_textract_task.add_retry(max_attempts=2, interval=Duration.seconds(2), backoff_rate=2.0)
 
         set_processing_task.add_catch(set_failed_task, result_path="$.error")
-        extract_mock_task.add_catch(set_failed_task, result_path="$.error")
+        extract_textract_task.add_catch(set_failed_task, result_path="$.error")
         set_completed_task.add_catch(set_failed_task, result_path="$.error")
 
         workflow_definition = (
             sfn.Chain.start(set_processing_task)
-            .next(extract_mock_task)
+            .next(extract_textract_task)
             .next(set_completed_task)
         )
 
@@ -239,11 +243,20 @@ class FoundationStack(Stack):
         jobs_table.grant_read_write_data(set_completed_function)
         jobs_table.grant_read_write_data(set_failed_function)
         raw_invoices_bucket.grant_put(create_job_function, "uploads/*")
+        raw_invoices_bucket.grant_read(extract_textract_function, "uploads/*")
         invoice_processing_queue.grant_consume_messages(upload_event_worker_function)
         invoice_processing_state_machine.grant_start_execution(upload_event_worker_function)
+
         upload_event_worker_function.add_environment(
             "STATE_MACHINE_ARN",
             invoice_processing_state_machine.state_machine_arn,
+        )
+
+        extract_textract_function.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["textract:AnalyzeExpense"],
+                resources=["*"],
+            )
         )
 
         raw_invoices_bucket.add_event_notification(
@@ -307,4 +320,4 @@ class FoundationStack(Stack):
         CfnOutput(self, "InvoiceProcessingQueueUrl", value=invoice_processing_queue.queue_url)
         CfnOutput(self, "IngestionApiBaseUrl", value=ingestion_api.api_endpoint)
         CfnOutput(self, "UploadEventWorkerFunctionName", value=upload_event_worker_function.function_name)
-        CfnOutput(self,"InvoiceProcessingStateMachineArn",value=invoice_processing_state_machine.state_machine_arn,)
+        CfnOutput(self, "InvoiceProcessingStateMachineArn", value=invoice_processing_state_machine.state_machine_arn, )

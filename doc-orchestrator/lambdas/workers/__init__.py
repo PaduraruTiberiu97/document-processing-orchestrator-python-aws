@@ -1,1 +1,0 @@
-# Worker Lambda package marker.

@@ -17,15 +17,15 @@ def test_foundation_resources_created() -> None:
     template.resource_count_is("AWS::KMS::Key", 2)
     template.resource_count_is("AWS::ApiGatewayV2::Api", 1)
     template.resource_count_is("AWS::StepFunctions::StateMachine", 1)
-    template.has_resource_properties("AWS::Lambda::Function", {"Handler": "workflow.set_processing.handler"})
-    template.has_resource_properties("AWS::Lambda::Function", {"Handler": "workflow.extract_mock.handler"})
-    template.has_resource_properties("AWS::Lambda::Function", {"Handler": "workflow.set_completed.handler"})
-    template.has_resource_properties("AWS::Lambda::Function", {"Handler": "workflow.set_failed.handler"})
+    template.has_resource_properties("AWS::Lambda::Function", {"Handler": "set_processing.handler"})
+    template.has_resource_properties("AWS::Lambda::Function", {"Handler": "extract_textract.handler"})
+    template.has_resource_properties("AWS::Lambda::Function", {"Handler": "set_completed.handler"})
+    template.has_resource_properties("AWS::Lambda::Function", {"Handler": "set_failed.handler"})
 
     template.has_resource_properties(
         "AWS::Lambda::Function",
         {
-            "Handler": "api.create_job.handler",
+            "Handler": "create_job.handler",
             "Runtime": "python3.12",
             "Environment": {
                 "Variables": {
@@ -40,7 +40,7 @@ def test_foundation_resources_created() -> None:
     template.has_resource_properties(
         "AWS::Lambda::Function",
         {
-            "Handler": "api.get_job_status.handler",
+            "Handler": "get_job_status.handler",
             "Runtime": "python3.12",
             "Environment": {
                 "Variables": {
@@ -53,7 +53,7 @@ def test_foundation_resources_created() -> None:
     template.has_resource_properties(
         "AWS::Lambda::Function",
         {
-            "Handler": "workers.upload_event_worker.handler",
+            "Handler": "upload_event_worker.handler",
             "Runtime": "python3.12",
             "Environment": {
                 "Variables": {
