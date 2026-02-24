@@ -21,6 +21,7 @@ def test_foundation_resources_created() -> None:
     template.has_resource_properties("AWS::Lambda::Function", {"Handler": "extract_textract.handler"})
     template.has_resource_properties("AWS::Lambda::Function", {"Handler": "set_completed.handler"})
     template.has_resource_properties("AWS::Lambda::Function", {"Handler": "set_failed.handler"})
+    template.has_resource_properties("AWS::Lambda::Function", {"Handler": "validate_extraction.handler"})
 
     template.has_resource_properties(
         "AWS::Lambda::Function",

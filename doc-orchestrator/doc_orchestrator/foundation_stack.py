@@ -181,6 +181,17 @@ class FoundationStack(Stack):
             memory_size=1024,
         )
 
+        validate_extraction_function = _lambda.Function(
+            self,
+            "ValidateExtractionFunction",
+            function_name=f"doc-orchestrator-validate-extraction-{stage}",
+            runtime=_lambda.Runtime.PYTHON_3_12,
+            code=_lambda.Code.from_asset(str(workflow_lambda_asset_path)),
+            handler="validate_extraction.handler",
+            timeout=Duration.seconds(30),
+            environment={"TABLE_NAME": jobs_table.table_name},
+        )
+
         set_completed_function = _lambda.Function(
             self,
             "SetCompletedFunction",
@@ -215,16 +226,21 @@ class FoundationStack(Stack):
         set_failed_task = sfn_tasks.LambdaInvoke(
             self, "SetFailedTask", lambda_function=set_failed_function, output_path="$.Payload"
         )
+        validate_extraction_task = sfn_tasks.LambdaInvoke(
+            self, "ValidateExtractionTask", lambda_function=validate_extraction_function, output_path="$.Payload"
+        )
 
         extract_textract_task.add_retry(max_attempts=2, interval=Duration.seconds(2), backoff_rate=2.0)
 
         set_processing_task.add_catch(set_failed_task, result_path="$.error")
         extract_textract_task.add_catch(set_failed_task, result_path="$.error")
+        validate_extraction_task.add_catch(set_failed_task, result_path="$.error")
         set_completed_task.add_catch(set_failed_task, result_path="$.error")
 
         workflow_definition = (
             sfn.Chain.start(set_processing_task)
             .next(extract_textract_task)
+            .next(validate_extraction_task)
             .next(set_completed_task)
         )
 
@@ -242,8 +258,11 @@ class FoundationStack(Stack):
         jobs_table.grant_read_write_data(set_processing_function)
         jobs_table.grant_read_write_data(set_completed_function)
         jobs_table.grant_read_write_data(set_failed_function)
+        jobs_table.grant_read_write_data(validate_extraction_function)
+
         raw_invoices_bucket.grant_put(create_job_function, "uploads/*")
         raw_invoices_bucket.grant_read(extract_textract_function, "uploads/*")
+
         invoice_processing_queue.grant_consume_messages(upload_event_worker_function)
         invoice_processing_state_machine.grant_start_execution(upload_event_worker_function)
 
